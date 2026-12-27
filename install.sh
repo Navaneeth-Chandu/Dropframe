@@ -48,3 +48,18 @@ echo "Dropframe installed successfully!"
 echo "  Launcher: ${BIN_DIR}/dropframe"
 echo "  Desktop:  ${APPS_DIR}/${APP_ID}.desktop"
 echo "  Icon:     ${ICON_DIR}/${APP_ID}.svg"
+
+missing=()
+for cmd in python3 yt-dlp ffmpeg ffprobe ssh-keygen vlc; do
+  command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+done
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from gi.repository import Gtk, Adw" >/dev/null 2>&1 || missing+=("python3-gi/GTK4/Libadwaita")
+  python3 -c "import requests" >/dev/null 2>&1 || missing+=("python3-requests")
+  python3 -c "import vlc" >/dev/null 2>&1 || missing+=("python3-vlc")
+fi
+if (( ${#missing[@]} > 0 )); then
+  echo ""
+  echo "Warning: missing runtime dependencies: ${missing[*]}"
+  echo "Install them with your distro package manager before running 'dropframe'."
+fi
