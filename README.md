@@ -111,7 +111,7 @@ ssh-keygen -Y verify \
 - Python **`requests`**
 
 ```bash
-git clone https://github.com/Navaneeth-hacker/Dropframe.git
+git clone https://github.com/Navaneeth-Chandu/Dropframe.git
 cd Dropframe
 chmod +x install.sh && ./install.sh
 dropframe
