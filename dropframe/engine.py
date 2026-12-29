@@ -358,6 +358,8 @@ class DownloadJob:
     clip_end: int | None = None
     size_hint: str = ""
     playlist_name: str = ""
+    playlist_index: int | None = None
+    playlist_pad: int = 2
     status: str = "queued"            # queued | downloading | merging | converting | done | failed | cancelled
     percent: float = 0.0
     downloaded_bytes: int | None = None
@@ -403,6 +405,8 @@ class DownloadJob:
             "clip_start": self.clip_start,
             "clip_end": self.clip_end,
             "playlist_name": self.playlist_name,
+            "playlist_index": self.playlist_index,
+            "playlist_pad": self.playlist_pad,
             "status": self.status if self.status in ("done", "failed", "cancelled") else "cancelled",
             "percent": 100.0 if self.status == "done" else self.percent,
             "output_path": self.output_path,
@@ -442,6 +446,8 @@ class DropframeEngine:
                     clip_start=row.get("clip_start"),
                     clip_end=row.get("clip_end"),
                     playlist_name=str(row.get("playlist_name") or ""),
+                    playlist_index=row.get("playlist_index"),
+                    playlist_pad=int(row.get("playlist_pad") or 2),
                     status=str(row.get("status") or "cancelled"),
                     percent=float(row.get("percent") or 0.0),
                     output_path=str(row.get("output_path") or ""),
@@ -615,8 +621,8 @@ class DropframeEngine:
             "qualities": qsum["qualities"],
         }
 
-    def probe_playlist(self, url: str, limit: int = 200) -> dict[str, Any]:
-        """Probe a playlist quickly in flat mode (up to 200 entries)."""
+    def probe_playlist(self, url: str, limit: int = 500) -> dict[str, Any]:
+        """Probe a playlist quickly in flat mode (up to 500 entries)."""
         raw = self._run_with_fallbacks(
             lambda extra, ck: self._run_ytdlp_capture(
                 [
@@ -626,7 +632,7 @@ class DropframeEngine:
                     "--", url,
                 ],
                 allow_playlist=True,
-                timeout=45,
+                timeout=90,
                 extra_flags=extra,
                 cookies_override=ck,
             )
@@ -634,21 +640,32 @@ class DropframeEngine:
         info = json.loads(raw)
         entries_raw = info.get("entries") or []
         entries: list[dict[str, Any]] = []
-        for idx, item in enumerate(entries_raw, start=1):
+        skipped = 0
+        for raw_idx, item in enumerate(entries_raw, start=1):
             if not isinstance(item, dict):
+                skipped += 1
                 continue
             item_url = item.get("url") or item.get("webpage_url") or ""
             item_id = str(item.get("id") or "")
             if item_url and not item_url.startswith("http"):
                 if item_id:
                     item_url = f"https://www.youtube.com/watch?v={item_id}"
+            elif not item_url and item_id:
+                item_url = f"https://www.youtube.com/watch?v={item_id}"
             if not item_url:
+                skipped += 1
                 continue
-            title = str(item.get("title") or f"Track {idx}").strip()
+            title = str(item.get("title") or f"Track {raw_idx}").strip()
             if title in ("[Deleted video]", "[Private video]"):
+                skipped += 1
                 continue
+            pl_idx = item.get("playlist_index")
+            try:
+                index_num = int(pl_idx) if pl_idx is not None else len(entries) + 1
+            except (TypeError, ValueError):
+                index_num = len(entries) + 1
             entries.append({
-                "index": idx,
+                "index": index_num,
                 "id": item_id,
                 "title": title[:180],
                 "uploader": str(item.get("uploader") or item.get("channel") or "")[:100],
@@ -664,6 +681,7 @@ class DropframeEngine:
             "extractor": str(info.get("extractor_key") or info.get("extractor") or "Playlist"),
             "entries": entries,
             "total": len(entries),
+            "skipped": skipped,
         }
 
     # ── Queue Management ───────────────────────────────────────────────────
@@ -679,7 +697,9 @@ class DropframeEngine:
         if not new_jobs:
             return
         with self._lock:
-            for j in reversed(new_jobs):
+            # Insert oldest-last at index 0 so _pump_queue (which starts from the tail)
+            # processes playlist items in 1, 2, 3... order.
+            for j in new_jobs:
                 self.jobs.insert(0, j)
         self._emit(None)
         self._pump_queue()
@@ -855,7 +875,11 @@ class DropframeEngine:
             ce = job.clip_end if job.clip_end is not None else "end"
             clip_suffix = f" [{cs}-{ce}]"
 
-        out_template = str(out_dir / f"%(title).90s{clip_suffix}.%(ext)s")
+        prefix = ""
+        if job.playlist_name and job.playlist_index is not None and self.settings.number_playlist_files:
+            pad = max(2, int(job.playlist_pad or 2))
+            prefix = f"{int(job.playlist_index):0{pad}d} - "
+        out_template = str(out_dir / f"{prefix}%(title).90s{clip_suffix}.%(ext)s")
         job_args = self._build_job_args(job, out_template)
 
         snapshot_before = set(p.name for p in out_dir.iterdir() if p.is_file())

@@ -10,7 +10,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 APP_CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "dropframe"
 APP_DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "dropframe"
@@ -51,6 +51,7 @@ class Settings:
     clipboard_hint: bool = True
     use_builtin_player: bool = True
     skip_existing_playlist: bool = True
+    number_playlist_files: bool = True
     cookies_file: str = ""
     proxy_url: str = ""
     extra_ytdlp_args: str = ""
@@ -183,8 +184,19 @@ SUPPORTED_SITES = [
 ]
 
 
-def is_valid_url(raw: str) -> bool:
+def normalize_url(raw: str) -> str:
     text = (raw or "").strip()
+    if not text or any(ch.isspace() for ch in text):
+        return text
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", text):
+        # Allow bare URLs like youtube.com/playlist?list=...
+        if re.match(r"^(?:www\.|m\.|music\.)?[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+/", text):
+            return f"https://{text}"
+    return text
+
+
+def is_valid_url(raw: str) -> bool:
+    text = normalize_url(raw)
     if not text or len(text) > 2048:
         return False
     try:
@@ -194,26 +206,51 @@ def is_valid_url(raw: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc) and "." in parsed.netloc
 
 
+def _is_youtube_host(netloc: str) -> bool:
+    host = netloc.lower().split(":", 1)[0]
+    return host in (
+        "youtube.com", "www.youtube.com", "m.youtube.com",
+        "music.youtube.com", "youtu.be", "www.youtu.be",
+    )
+
+
 def is_playlist_url(raw: str) -> bool:
-    text = (raw or "").strip().lower()
+    text = normalize_url(raw)
     if not text:
         return False
-    if "youtube.com/playlist?" in text or "music.youtube.com/playlist?" in text:
-        return True
-    if "list=" in text and ("youtube.com" in text or "youtu.be" in text):
-        # Single video watch URLs with radio/mix list still offer playlist probe if user clicks,
-        # but pure playlist URLs are always playlists.
-        if "/watch?" not in text:
+    try:
+        parsed = urlparse(text)
+    except Exception:
+        return False
+    host = parsed.netloc.lower().split(":", 1)[0]
+    path = parsed.path.lower()
+    qs = parse_qs(parsed.query)
+    if _is_youtube_host(host):
+        if path.startswith("/playlist") and qs.get("list"):
             return True
-    if "soundcloud.com/" in text and "/sets/" in text:
+        if qs.get("list") and not qs.get("v") and "youtu.be" not in host:
+            return True
+    if "soundcloud.com" in host and "/sets/" in path:
+        return True
+    if "vimeo.com" in host and "/showcase/" in path:
+        return True
+    if "bandcamp.com" in host and "/album/" in path:
         return True
     return False
 
 
 def has_list_param(raw: str) -> bool:
-    text = (raw or "").strip().lower()
-    return ("list=" in text and ("youtube.com" in text or "youtu.be" in text)) or (
-        "soundcloud.com/" in text and "/sets/" in text
+    text = normalize_url(raw)
+    if not text:
+        return False
+    try:
+        parsed = urlparse(text)
+    except Exception:
+        return False
+    host = parsed.netloc.lower().split(":", 1)[0]
+    qs = parse_qs(parsed.query)
+    return (_is_youtube_host(host) and bool(qs.get("list"))) or (
+        "soundcloud.com" in host and "/sets/" in parsed.path.lower()
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import uuid
 from pathlib import Path
@@ -25,8 +26,10 @@ from ..config import (
     has_list_param,
     is_playlist_url,
     is_valid_url,
+    normalize_url,
     parse_clip_seconds,
     sanitize_filename,
+    save_settings,
 )
 from ..engine import DownloadJob, DropframeEngine
 from ..evidence import (
@@ -126,12 +129,15 @@ class FetchPage(Gtk.ScrolledWindow):
         url_card.append(link_icon)
 
         self._url_entry = Gtk.Entry()
-        self._url_entry.set_placeholder_text("https://youtube.com/watch?v=…  or any supported media URL")
+        self._url_entry.set_placeholder_text("https://youtube.com/watch?v=…  or paste a playlist URL")
         self._url_entry.set_hexpand(True)
         self._url_entry.add_css_class("df-url-entry")
         self._url_entry.set_has_frame(False)
         self._url_entry.connect("activate", lambda _: self.start_probe())
         self._url_entry.connect("changed", self._on_url_changed)
+        delegate = self._url_entry.get_delegate()
+        if delegate is not None:
+            delegate.connect("paste-clipboard", self._on_entry_paste)
         url_card.append(self._url_entry)
 
         self._clear_btn = Gtk.Button(icon_name="edit-clear-symbolic", tooltip_text="Clear")
@@ -405,6 +411,24 @@ class FetchPage(Gtk.ScrolledWindow):
 
         root.append(self._result_card)
 
+        # ── Playlist Loading Card ──────────────────────────────────────
+        self._pl_loading_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self._pl_loading_card.add_css_class("df-card")
+        self._pl_loading_card.set_visible(False)
+        self._pl_spinner = Gtk.Spinner()
+        self._pl_spinner.set_size_request(22, 22)
+        pl_load_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        self._pl_load_title = Gtk.Label(label="Loading playlist items…", xalign=0)
+        self._pl_load_title.add_css_class("heading")
+        self._pl_load_url = Gtk.Label(xalign=0)
+        self._pl_load_url.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self._pl_load_url.add_css_class("df-meta")
+        pl_load_txt.append(self._pl_load_title)
+        pl_load_txt.append(self._pl_load_url)
+        self._pl_loading_card.append(self._pl_spinner)
+        self._pl_loading_card.append(pl_load_txt)
+        root.append(self._pl_loading_card)
+
         # ── Playlist Card ──────────────────────────────────────────────
         self._playlist_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self._playlist_card.add_css_class("df-card")
@@ -422,8 +446,17 @@ class FetchPage(Gtk.ScrolledWindow):
         pl_head.append(pl_titles)
 
         self._pl_quality_dd = Gtk.DropDown.new_from_strings([
-            "1080p MP4", "720p MP4", "480p MP4", "360p MP4", "MP3 Audio (320k)",
+            "Best (Auto)",
+            "1440p MP4",
+            "1080p MP4",
+            "720p MP4",
+            "480p MP4",
+            "360p MP4",
+            "MP3 Audio (320k)",
+            "M4A Audio (256k)",
+            "FLAC Audio (Lossless)",
         ])
+        self._pl_quality_dd.set_selected(2)  # Default: 1080p MP4
         pl_head.append(self._pl_quality_dd)
         self._playlist_card.append(pl_head)
 
@@ -434,11 +467,15 @@ class FetchPage(Gtk.ScrolledWindow):
         sel_none_btn = Gtk.Button(label="Select None")
         sel_none_btn.add_css_class("flat")
         sel_none_btn.connect("clicked", lambda _: self._set_all_playlist(False))
+        self._pl_number_chk = Gtk.CheckButton(label="Number files (01 - Title)")
+        self._pl_number_chk.set_active(bool(self.settings.number_playlist_files))
+        self._pl_number_chk.connect("toggled", self._on_pl_number_toggled)
         self._pl_count_lbl = Gtk.Label(xalign=1, hexpand=True)
         self._pl_count_lbl.add_css_class("df-meta")
         self._pl_count_lbl.add_css_class("df-mono")
         pl_sel_row.append(sel_all_btn)
         pl_sel_row.append(sel_none_btn)
+        pl_sel_row.append(self._pl_number_chk)
         pl_sel_row.append(self._pl_count_lbl)
         self._playlist_card.append(pl_sel_row)
 
@@ -450,15 +487,19 @@ class FetchPage(Gtk.ScrolledWindow):
         pl_scroll.set_child(self._pl_items_box)
         self._playlist_card.append(pl_scroll)
 
-        pl_foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        pl_foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self._pl_folder_lbl = Gtk.Label(xalign=0, hexpand=True)
         self._pl_folder_lbl.set_ellipsize(Pango.EllipsizeMode.START)
         self._pl_folder_lbl.add_css_class("df-meta")
-        self._pl_download_btn = Gtk.Button(label="Queue Selected")
+        pl_dir_btn = Gtk.Button(label="Change…")
+        pl_dir_btn.add_css_class("flat")
+        pl_dir_btn.connect("clicked", self._on_pick_override_dir)
+        self._pl_download_btn = Gtk.Button(label="Download All")
         self._pl_download_btn.add_css_class("df-cta")
         self._pl_download_btn.add_css_class("df-cta-large")
         self._pl_download_btn.connect("clicked", self._on_download_playlist)
         pl_foot.append(self._pl_folder_lbl)
+        pl_foot.append(pl_dir_btn)
         pl_foot.append(self._pl_download_btn)
         self._playlist_card.append(pl_foot)
 
@@ -551,7 +592,7 @@ class FetchPage(Gtk.ScrolledWindow):
 
         def on_text(c: Gdk.Clipboard, res: Gio.AsyncResult):
             try:
-                text = (c.read_text_finish(res) or "").strip()
+                text = normalize_url(c.read_text_finish(res) or "")
             except Exception:
                 return
             if text:
@@ -562,17 +603,37 @@ class FetchPage(Gtk.ScrolledWindow):
 
         cb.read_text_async(None, on_text)
 
+    def _on_entry_paste(self, _widget: Gtk.Widget) -> None:
+        if self._ev_toggle.get_active():
+            return
+
+        def after_paste():
+            text = normalize_url(self._url_entry.get_text())
+            if text != self._url_entry.get_text().strip():
+                self._url_entry.set_text(text)
+            if is_valid_url(text) and is_playlist_url(text):
+                self._clip_banner.set_visible(False)
+                self.start_probe()
+            return False
+
+        GLib.idle_add(after_paste)
+
     def _on_url_changed(self, entry: Gtk.Entry) -> None:
-        text = entry.get_text().strip()
+        text = normalize_url(entry.get_text())
         self._clear_btn.set_visible(bool(text))
         self._pl_hint_box.set_visible(is_valid_url(text) and has_list_param(text) and not is_playlist_url(text))
 
     def _on_clear_url(self, _btn: Gtk.Button) -> None:
+        self._probe_seq += 1
         self._url_entry.set_text("")
         self._result_card.set_visible(False)
         self._playlist_card.set_visible(False)
+        self._pl_loading_card.set_visible(False)
+        self._pl_spinner.stop()
         self._error_box.set_visible(False)
         self._pl_hint_box.set_visible(False)
+        self._analyze_btn.set_sensitive(True)
+        self._analyze_btn.set_label("Capture Evidence" if self._ev_toggle.get_active() else "Analyze")
         self._current_probe = None
         self._current_url = ""
 
@@ -582,9 +643,11 @@ class FetchPage(Gtk.ScrolledWindow):
         if self._ev_toggle.get_active():
             self._start_evidence_capture()
             return
-        url = self._url_entry.get_text().strip()
+        url = normalize_url(self._url_entry.get_text())
+        if url != self._url_entry.get_text().strip():
+            self._url_entry.set_text(url)
         if not is_valid_url(url):
-            self._show_error("Please enter a valid http:// or https:// media link.")
+            self._show_error("Please enter a valid http:// or https:// media or playlist link.")
             return
 
         self._clip_banner.set_visible(False)
@@ -602,8 +665,13 @@ class FetchPage(Gtk.ScrolledWindow):
             self._result_card.set_visible(False)
             self._playlist_card.set_visible(False)
             self._pl_hint_box.set_visible(False)
+            self._pl_load_url.set_label(url)
+            self._pl_loading_card.set_visible(True)
+            self._pl_spinner.start()
             threading.Thread(target=self._probe_playlist_worker, args=(seq, url), daemon=True).start()
         else:
+            self._pl_loading_card.set_visible(False)
+            self._pl_spinner.stop()
             self._playlist_card.set_visible(False)
             self._prepare_loading_card(url)
             threading.Thread(target=self._instant_preview_worker, args=(seq, url), daemon=True).start()
@@ -717,6 +785,8 @@ class FetchPage(Gtk.ScrolledWindow):
             def on_err():
                 if seq != self._probe_seq:
                     return False
+                self._pl_spinner.stop()
+                self._pl_loading_card.set_visible(False)
                 self._analyze_btn.set_sensitive(True)
                 self._analyze_btn.set_label("Analyze")
                 self._show_error(err_msg)
@@ -725,9 +795,16 @@ class FetchPage(Gtk.ScrolledWindow):
             return
         GLib.idle_add(self._apply_playlist_probe, seq, data)
 
+    def _playlist_folder_for(self, title: str) -> Path:
+        return Path(self._custom_out_dir or self.settings.download_dir) / sanitize_filename(
+            title or "Playlist", "Playlist", max_len=64
+        )
+
     def _apply_playlist_probe(self, seq: int, data: dict[str, Any]) -> bool:
         if seq != self._probe_seq:
             return False
+        self._pl_spinner.stop()
+        self._pl_loading_card.set_visible(False)
         self._analyze_btn.set_sensitive(True)
         self._analyze_btn.set_label("Analyze")
 
@@ -737,20 +814,32 @@ class FetchPage(Gtk.ScrolledWindow):
             return False
 
         self._current_probe = data
-        self._pl_title_lbl.set_label(data.get("title") or "Playlist")
+        pl_title = data.get("title") or "Playlist"
+        self._pl_title_lbl.set_label(pl_title)
         uploader = data.get("uploader") or ""
-        self._pl_sub_lbl.set_label(f"{len(entries)} items" + (f" · {uploader}" if uploader else ""))
-        pl_folder = Path(self._custom_out_dir or self.settings.download_dir) / sanitize_filename(data.get("title") or "Playlist", "Playlist", max_len=64)
+        skipped = int(data.get("skipped") or 0)
+        sub_parts = [f"{len(entries)} item{'s' if len(entries) != 1 else ''}"]
+        if uploader:
+            sub_parts.append(uploader)
+        if skipped:
+            sub_parts.append(f"{skipped} unavailable skipped")
+        self._pl_sub_lbl.set_label(" · ".join(sub_parts))
+        pl_folder = self._playlist_folder_for(pl_title)
         self._pl_folder_lbl.set_label(f"Saves to: {pl_folder}")
 
         while child := self._pl_items_box.get_first_child():
             self._pl_items_box.remove(child)
         self._playlist_checks.clear()
 
-        existing_stems = set()
+        existing_norm: set[str] = set()
         if self.settings.skip_existing_playlist and pl_folder.is_dir():
-            existing_stems = {p.stem.lower() for p in pl_folder.iterdir() if p.is_file()}
+            for p in pl_folder.iterdir():
+                if p.is_file() and not p.name.endswith((".part", ".ytdl", ".temp")):
+                    stem = re.sub(r"^\d{2,4}\s*-\s*", "", p.stem).strip().lower()
+                    existing_norm.add(stem)
+                    existing_norm.add(p.stem.strip().lower())
 
+        pad = max(2, len(str(max(item["index"] for item in entries))))
         for item in entries:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             row.set_margin_start(4)
@@ -758,13 +847,15 @@ class FetchPage(Gtk.ScrolledWindow):
             row.set_margin_top(2)
             row.set_margin_bottom(2)
             chk = Gtk.CheckButton()
-            already = item["title"].lower()[:30] in " ".join(existing_stems) if existing_stems else False
+            norm_title = sanitize_filename(item["title"], max_len=90).strip().lower()
+            raw_title = item["title"].strip().lower()
+            already = bool(existing_norm) and (norm_title in existing_norm or raw_title in existing_norm)
             chk.set_active(not already)
             chk.connect("toggled", lambda _: self._update_playlist_count())
-            idx_lbl = Gtk.Label(label=f"{item['index']:02d}")
+            idx_lbl = Gtk.Label(label=f"{item['index']:0{pad}d}")
             idx_lbl.add_css_class("df-mono")
             idx_lbl.add_css_class("dim-label")
-            idx_lbl.set_width_chars(3)
+            idx_lbl.set_width_chars(max(3, pad))
             t_lbl = Gtk.Label(label=item["title"], xalign=0, hexpand=True)
             t_lbl.set_ellipsize(Pango.EllipsizeMode.END)
             dur_lbl = Gtk.Label(label=format_duration(item.get("duration")))
@@ -785,6 +876,10 @@ class FetchPage(Gtk.ScrolledWindow):
         self._playlist_card.set_visible(True)
         return False
 
+    def _on_pl_number_toggled(self, chk: Gtk.CheckButton) -> None:
+        self.settings.number_playlist_files = chk.get_active()
+        save_settings(self.settings)
+
     def _set_all_playlist(self, active: bool) -> None:
         for chk, _ in self._playlist_checks:
             chk.set_active(active)
@@ -795,7 +890,10 @@ class FetchPage(Gtk.ScrolledWindow):
         total = len(self._playlist_checks)
         self._pl_count_lbl.set_label(f"{selected} / {total} selected")
         self._pl_download_btn.set_sensitive(selected > 0)
-        self._pl_download_btn.set_label(f"Queue {selected} Item{'s' if selected != 1 else ''}")
+        if selected == total and total > 0:
+            self._pl_download_btn.set_label(f"Download All ({total})")
+        else:
+            self._pl_download_btn.set_label(f"Download {selected} Selected")
 
     # ── Quality Cards ──────────────────────────────────────────────────
 
@@ -913,6 +1011,9 @@ class FetchPage(Gtk.ScrolledWindow):
                 if folder and folder.get_path():
                     self._custom_out_dir = folder.get_path()
                     self._save_dir_lbl.set_label(self._custom_out_dir)
+                    if self._current_probe and self._current_probe.get("kind") == "playlist":
+                        pl_title = self._current_probe.get("title") or "Playlist"
+                        self._pl_folder_lbl.set_label(f"Saves to: {self._playlist_folder_for(pl_title)}")
             except Exception:
                 pass
 
@@ -1018,14 +1119,20 @@ class FetchPage(Gtk.ScrolledWindow):
         out_dir = self._custom_out_dir or self.settings.download_dir
         sel_idx = self._pl_quality_dd.get_selected()
         presets = [
+            ("video", "mp4", "best"),
+            ("video", "mp4", "1440"),
             ("video", "mp4", "1080"),
             ("video", "mp4", "720"),
             ("video", "mp4", "480"),
             ("video", "mp4", "360"),
             ("audio", "mp3", "320"),
+            ("audio", "m4a", "256"),
+            ("audio", "flac", "best"),
         ]
         dtype, fmt, qual = presets[min(sel_idx, len(presets) - 1)]
 
+        entries = self._current_probe.get("entries") or []
+        pad = max(2, len(str(max((int(it.get("index") or 1) for it in entries), default=1))))
         jobs: list[DownloadJob] = []
         for chk, item in self._playlist_checks:
             if not chk.get_active():
@@ -1041,6 +1148,8 @@ class FetchPage(Gtk.ScrolledWindow):
                 audio_tags=self.settings.default_audio_tags if dtype == "audio" else "none",
                 output_dir=out_dir,
                 playlist_name=pl_title,
+                playlist_index=int(item["index"]),
+                playlist_pad=pad,
             ))
 
         if not jobs:
@@ -1067,6 +1176,8 @@ class FetchPage(Gtk.ScrolledWindow):
         if on:
             self._result_card.set_visible(False)
             self._playlist_card.set_visible(False)
+            self._pl_loading_card.set_visible(False)
+            self._pl_spinner.stop()
             self._pl_hint_box.set_visible(False)
 
     def _on_ev_cancel(self, _btn: Gtk.Button) -> None:
