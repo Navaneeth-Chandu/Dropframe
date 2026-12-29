@@ -139,6 +139,23 @@ To open any media file directly in the built-in VLC player:
 dropframe "/path/to/capture.mkv"
 ```
 
+### Signed-In YouTube Setup on a Fresh System
+
+If you plan to use **Sign in to YouTube…** (browser cookies on Linux/GNOME), install these optional helper tools so `yt-dlp` can decrypt browser cookies and resolve signed-in video formats:
+
+```bash
+# 1. GNOME Keyring cookie decryption + yt-dlp challenge solver
+#    (add --break-system-packages on Fedora/Debian externally-managed Python)
+python3 -m pip install --user secretstorage yt-dlp-ejs
+
+# 2. JavaScript runtime (install Node.js from your distro, or Deno into ~/.local/bin)
+curl -fsSL https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip -o /tmp/deno.zip \
+  && python3 -m zipfile -e /tmp/deno.zip ~/.local/bin \
+  && chmod +x ~/.local/bin/deno && rm -f /tmp/deno.zip
+```
+
+> **Note:** If `yt-dlp` warns that your `yt-dlp-ejs` version is newer than it supports, pin the exact version it names (for example: `python3 -m pip install --user "yt-dlp-ejs==0.8.0"` for `yt-dlp 2026.11.23`).
+
 ---
 
 ## Security Documentation & Limits

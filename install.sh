@@ -15,6 +15,7 @@ cp "${APP_DIR}/data/icons/${APP_ID}.svg" "${ICON_DIR}/${APP_ID}.svg"
 # Install launcher script
 cat > "${BIN_DIR}/dropframe" <<EOF
 #!/usr/bin/env bash
+export PATH="\${HOME}/.local/bin:\${PATH}"
 export PYTHONPATH="${APP_DIR}\${PYTHONPATH:+:\$PYTHONPATH}"
 exec python3 "${APP_DIR}/main.py" "\$@"
 EOF
@@ -62,4 +63,24 @@ if (( ${#missing[@]} > 0 )); then
   echo ""
   echo "Warning: missing runtime dependencies: ${missing[*]}"
   echo "Install them with your distro package manager before running 'dropframe'."
+fi
+
+optional_yt=()
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c "import secretstorage" >/dev/null 2>&1 || optional_yt+=("secretstorage (GNOME Keyring browser cookies)")
+  python3 -c "import yt_dlp_ejs" >/dev/null 2>&1 || optional_yt+=("yt-dlp-ejs (YouTube JS challenge solver)")
+fi
+if ! command -v deno >/dev/null 2>&1 \
+   && [[ ! -x "${HOME}/.local/bin/deno" && ! -x "${HOME}/.deno/bin/deno" ]] \
+   && ! command -v node >/dev/null 2>&1 \
+   && ! command -v bun >/dev/null 2>&1; then
+  optional_yt+=("deno or node (JS runtime for signed-in YouTube formats)")
+fi
+if (( ${#optional_yt[@]} > 0 )); then
+  echo ""
+  echo "Optional (recommended for signed-in YouTube downloads):"
+  for item in "${optional_yt[@]}"; do
+    echo "  - ${item}"
+  done
+  echo "See README.md ('Signed-In YouTube Setup on a Fresh System') for install commands."
 fi
