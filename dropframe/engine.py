@@ -368,6 +368,8 @@ class DownloadJob:
     eta_sec: float | None = None
     output_path: str = ""
     error: str = ""
+    retry_count: int = 0
+    next_retry_at: float | None = None
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
 
@@ -424,6 +426,7 @@ class DropframeEngine:
         self._lock = threading.Lock()
         self.jobs: list[DownloadJob] = []
         self._active_cancels: dict[str, threading.Event] = {}
+        self._retry_timers: dict[str, threading.Timer] = {}
         self._listeners: list[Callable[[DownloadJob | None], None]] = []
         self._completion_listeners: list[Callable[[DownloadJob], None]] = []
         self._load_initial_history()
@@ -704,11 +707,28 @@ class DropframeEngine:
         self._emit(None)
         self._pump_queue()
 
+    def _cancel_retry_timer_locked(self, job_id: str) -> None:
+        timer = self._retry_timers.pop(job_id, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _trigger_auto_retry(self, job_id: str) -> None:
+        with self._lock:
+            self._retry_timers.pop(job_id, None)
+            target = next((j for j in self.jobs if j.id == job_id), None)
+            if not target or target.status != "queued":
+                return
+            target.next_retry_at = None
+        self._pump_queue()
+
     def retry_job(self, job_id: str) -> None:
         with self._lock:
             target = next((j for j in self.jobs if j.id == job_id), None)
-            if not target or target.status in ("queued", "downloading", "merging", "converting"):
+            if not target or target.status in ("downloading", "merging", "converting"):
                 return
+            if target.status == "queued" and target.next_retry_at is None:
+                return
+            self._cancel_retry_timer_locked(job_id)
             target.status = "queued"
             target.percent = 0.0
             target.downloaded_bytes = None
@@ -716,6 +736,8 @@ class DropframeEngine:
             target.speed_bps = None
             target.eta_sec = None
             target.error = ""
+            target.retry_count = 0
+            target.next_retry_at = None
             target.finished_at = None
         self._emit(target)
         self._pump_queue()
@@ -725,8 +747,10 @@ class DropframeEngine:
             target = next((j for j in self.jobs if j.id == job_id), None)
             if not target:
                 return
+            self._cancel_retry_timer_locked(job_id)
             if target.status == "queued":
                 target.status = "cancelled"
+                target.next_retry_at = None
                 target.finished_at = time.time()
                 ev = None
             elif target.status in ("downloading", "merging", "converting"):
@@ -744,8 +768,10 @@ class DropframeEngine:
         changed = False
         with self._lock:
             for j in self.jobs:
+                self._cancel_retry_timer_locked(j.id)
                 if j.status == "queued":
                     j.status = "cancelled"
+                    j.next_retry_at = None
                     j.finished_at = time.time()
                     changed = True
                 elif j.status in ("downloading", "merging", "converting"):
@@ -763,6 +789,7 @@ class DropframeEngine:
             target = next((j for j in self.jobs if j.id == job_id), None)
             if not target:
                 return
+            self._cancel_retry_timer_locked(job_id)
             if target.status in ("downloading", "merging", "converting"):
                 ev = self._active_cancels.get(job_id)
                 if ev:
@@ -789,11 +816,16 @@ class DropframeEngine:
             )
             limit = max(1, min(5, int(self.settings.max_concurrent)))
             if running < limit:
-                # Start oldest queued job first
-                queued = [j for j in self.jobs if j.status == "queued"]
+                now = time.time()
+                # Start oldest queued job ready to run (skip jobs waiting on auto-retry backoff)
+                queued = [
+                    j for j in self.jobs
+                    if j.status == "queued" and (j.next_retry_at is None or j.next_retry_at <= now)
+                ]
                 queued.reverse()
                 for job in queued[: limit - running]:
                     job.status = "downloading"
+                    job.next_retry_at = None
                     ev = threading.Event()
                     self._active_cancels[job.id] = ev
                     to_start.append((job, ev))
@@ -1061,14 +1093,34 @@ class DropframeEngine:
             self._finish_job(job, "failed", error=str(exc)[:350])
 
     def _finish_job(self, job: DownloadJob, status: str, error: str = "") -> None:
+        scheduled_retry = False
+        max_retries = max(0, int(self.settings.max_auto_retries)) if self.settings.auto_retry_failed else 0
+        non_retryable = error.startswith("Cannot create folder:")
         with self._lock:
-            job.status = status
-            job.error = error
-            job.speed_bps = None
-            job.eta_sec = None
-            job.finished_at = time.time()
             self._active_cancels.pop(job.id, None)
+            self._cancel_retry_timer_locked(job.id)
+            if status == "failed" and not non_retryable and job.retry_count < max_retries:
+                job.retry_count += 1
+                delay = min(30, 3 * (2 ** (job.retry_count - 1)))
+                job.status = "queued"
+                job.error = error
+                job.speed_bps = None
+                job.eta_sec = None
+                job.next_retry_at = time.time() + delay
+                timer = threading.Timer(delay, self._trigger_auto_retry, args=(job.id,))
+                timer.daemon = True
+                self._retry_timers[job.id] = timer
+                timer.start()
+                scheduled_retry = True
+            else:
+                job.status = status
+                job.error = error
+                job.speed_bps = None
+                job.eta_sec = None
+                job.next_retry_at = None
+                job.finished_at = time.time()
         self._emit(job)
-        self._emit_complete(job)
-        self._persist_history()
+        if not scheduled_retry:
+            self._emit_complete(job)
+            self._persist_history()
         self._pump_queue()

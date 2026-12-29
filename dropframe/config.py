@@ -52,6 +52,8 @@ class Settings:
     use_builtin_player: bool = True
     skip_existing_playlist: bool = True
     number_playlist_files: bool = True
+    auto_retry_failed: bool = True
+    max_auto_retries: int = 3
     cookies_file: str = ""
     proxy_url: str = ""
     extra_ytdlp_args: str = ""
@@ -97,6 +99,7 @@ def load_settings() -> Settings:
                 filtered = {k: v for k, v in raw.items() if k in valid_keys}
                 s = Settings(**filtered)
                 s.max_concurrent = max(1, min(5, int(s.max_concurrent)))
+                s.max_auto_retries = max(1, min(10, int(s.max_auto_retries)))
                 return s
         except Exception:
             pass
@@ -107,6 +110,7 @@ def save_settings(settings: Settings) -> None:
     with _SETTINGS_LOCK:
         APP_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         settings.max_concurrent = max(1, min(5, int(settings.max_concurrent)))
+        settings.max_auto_retries = max(1, min(10, int(settings.max_auto_retries)))
         tmp = SETTINGS_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
         tmp.replace(SETTINGS_PATH)

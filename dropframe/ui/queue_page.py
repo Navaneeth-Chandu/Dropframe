@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -199,7 +200,13 @@ class JobRowWidget(Gtk.Box):
         self._progress.remove_css_class("df-progress-err")
 
         st = job.status
-        if st == "queued":
+        is_retrying = st == "queued" and job.retry_count > 0 and job.next_retry_at is not None
+        if is_retrying:
+            max_r = max(job.retry_count, int(self.engine.settings.max_auto_retries))
+            self._status_pill.set_label(f"Retry {job.retry_count}/{max_r}")
+            self._status_pill.add_css_class("df-pill-warn")
+            self._progress.set_fraction(max(0.0, min(1.0, job.percent / 100.0)))
+        elif st == "queued":
             self._status_pill.set_label("Queued")
             self._status_pill.add_css_class("df-pill")
             self._progress.set_fraction(0.0)
@@ -246,6 +253,9 @@ class JobRowWidget(Gtk.Box):
         elif st == "done":
             if job.total_bytes:
                 parts.append(format_size(job.total_bytes))
+        elif is_retrying and job.next_retry_at is not None:
+            wait_s = max(1, int(round(job.next_retry_at - time.time())))
+            parts.append(f"Retrying in {wait_s}s…")
         elif st == "queued" and job.size_hint:
             parts.append(job.size_hint)
         elif st == "merging":
@@ -254,7 +264,7 @@ class JobRowWidget(Gtk.Box):
             parts.append("Encoding universal MP4")
         self._metrics_lbl.set_label(" · ".join(parts))
 
-        if st == "failed" and job.error:
+        if (st == "failed" or is_retrying) and job.error:
             self._error_lbl.set_label(job.error.splitlines()[-1][:220])
             self._error_lbl.set_visible(True)
         else:
@@ -264,7 +274,7 @@ class JobRowWidget(Gtk.Box):
         self._open_btn.set_visible(st == "done")
         self._folder_btn.set_visible(st == "done")
         self._cancel_btn.set_visible(is_active)
-        self._retry_btn.set_visible(st in ("failed", "cancelled"))
+        self._retry_btn.set_visible(st in ("failed", "cancelled") or is_retrying)
         self._remove_btn.set_visible(not is_active)
 
 

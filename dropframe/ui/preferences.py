@@ -74,6 +74,27 @@ class DropframePreferences(Adw.PreferencesDialog):
         skip_row.set_active(self.settings.skip_existing_playlist)
         skip_row.connect("notify::active", lambda r, _: self._set_attr("skip_existing_playlist", r.get_active()))
         storage.add(skip_row)
+
+        retry_row = Adw.SwitchRow(
+            title="Auto-restart failed downloads",
+            subtitle="Automatically retry transient failures with backoff",
+        )
+        retry_row.set_active(self.settings.auto_retry_failed)
+        max_retry_row = Adw.SpinRow.new_with_range(1, 10, 1)
+        max_retry_row.set_title("Max Auto-Retry Attempts")
+        max_retry_row.set_subtitle("Times to retry before marking a download as failed")
+        max_retry_row.set_value(float(self.settings.max_auto_retries))
+        max_retry_row.set_sensitive(self.settings.auto_retry_failed)
+
+        def on_retry_toggled(r, _):
+            enabled = r.get_active()
+            max_retry_row.set_sensitive(enabled)
+            self._set_attr("auto_retry_failed", enabled)
+
+        retry_row.connect("notify::active", on_retry_toggled)
+        max_retry_row.connect("notify::value", lambda r, _: self._set_attr("max_auto_retries", int(r.get_value())))
+        storage.add(retry_row)
+        storage.add(max_retry_row)
         page.add(storage)
 
         # Appearance & UX
