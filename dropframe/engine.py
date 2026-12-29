@@ -505,7 +505,7 @@ class DropframeEngine:
             "--no-color",
             "--newline",
             "--no-mtime",
-            "--concurrent-fragments", "12",
+            "--concurrent-fragments", "4",
             "--buffer-size", "64K",
             "--http-chunk-size", "10M",
             "--socket-timeout", "20",
@@ -517,9 +517,18 @@ class DropframeEngine:
         ]
         if not allow_playlist:
             args.append("--no-playlist")
-        cookies = s.cookies_file if cookies_override is None else cookies_override
-        if cookies and Path(cookies).expanduser().is_file():
-            args.extend(["--cookies", str(Path(cookies).expanduser())])
+        if cookies_override != "":
+            cookies = s.cookies_file if cookies_override is None else cookies_override
+            if cookies and Path(cookies).expanduser().is_file():
+                args.extend(["--cookies", str(Path(cookies).expanduser())])
+            elif s.cookies_browser and cookies_override is None:
+                browser = s.cookies_browser.strip().lower()
+                if browser == "brave":
+                    std_brave = Path.home() / ".config/BraveSoftware/Brave-Browser"
+                    nightly_brave = Path.home() / ".config/BraveSoftware/Brave-Browser-Nightly"
+                    if not std_brave.is_dir() and nightly_brave.is_dir():
+                        browser = f"brave:{nightly_brave}"
+                args.extend(["--cookies-from-browser", browser])
         if s.proxy_url.strip():
             args.extend(["--proxy", s.proxy_url.strip()])
         if s.extra_ytdlp_args.strip():
@@ -585,9 +594,9 @@ class DropframeEngine:
                         return runner([], "")
                     raise
             if _BOT_CHECK_RE.search(msg):
-                return runner(
-                    ["--extractor-args", "youtube:player_client=mweb,tv,android_vr,web_embedded"],
-                    None,
+                raise RuntimeError(
+                    "YouTube asked for sign-in to verify your session. "
+                    "Select your browser or cookies.txt in Preferences → Engine, lower Parallel Downloads to 1, and retry."
                 )
             raise
 
@@ -1095,7 +1104,11 @@ class DropframeEngine:
     def _finish_job(self, job: DownloadJob, status: str, error: str = "") -> None:
         scheduled_retry = False
         max_retries = max(0, int(self.settings.max_auto_retries)) if self.settings.auto_retry_failed else 0
-        non_retryable = error.startswith("Cannot create folder:")
+        non_retryable = (
+            error.startswith("Cannot create folder:")
+            or bool(_BOT_CHECK_RE.search(error))
+            or "YouTube asked for sign-in" in error
+        )
         with self._lock:
             self._active_cancels.pop(job.id, None)
             self._cancel_retry_timer_locked(job.id)

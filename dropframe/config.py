@@ -54,6 +54,7 @@ class Settings:
     number_playlist_files: bool = True
     auto_retry_failed: bool = True
     max_auto_retries: int = 3
+    cookies_browser: str = ""         # "" | brave | chrome | chromium | firefox | edge | vivaldi
     cookies_file: str = ""
     proxy_url: str = ""
     extra_ytdlp_args: str = ""
@@ -174,6 +175,16 @@ AUDIO_TAG_MODES = [
     ("with_cover", "Embed cover art + tags"),
     ("no_cover", "Tags only"),
     ("none", "No metadata"),
+]
+
+BROWSER_COOKIE_CHOICES = [
+    ("", "None (Disabled)"),
+    ("brave", "Brave"),
+    ("chrome", "Google Chrome"),
+    ("chromium", "Chromium"),
+    ("firefox", "Firefox"),
+    ("edge", "Microsoft Edge"),
+    ("vivaldi", "Vivaldi"),
 ]
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv"}

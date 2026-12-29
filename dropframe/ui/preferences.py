@@ -17,6 +17,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 from ..config import (
     AUDIO_PRESETS,
     AUDIO_TAG_MODES,
+    BROWSER_COOKIE_CHOICES,
     Settings,
     VIDEO_CODECS,
     VIDEO_CONTAINERS,
@@ -187,6 +188,16 @@ class DropframePreferences(Adw.PreferencesDialog):
         proxy_row.set_text(self.settings.proxy_url)
         proxy_row.connect("changed", lambda r: self._set_attr("proxy_url", r.get_text().strip()))
         net.add(proxy_row)
+
+        browser_row = Adw.ComboRow(
+            title="Use Browser Cookies",
+            subtitle="Sign in using your own browser session (needed when YouTube asks to verify sign-in)",
+        )
+        b_keys = [k for k, _ in BROWSER_COOKIE_CHOICES]
+        browser_row.set_model(Gtk.StringList.new([lbl for _, lbl in BROWSER_COOKIE_CHOICES]))
+        browser_row.set_selected(b_keys.index(self.settings.cookies_browser) if self.settings.cookies_browser in b_keys else 0)
+        browser_row.connect("notify::selected", lambda r, _: self._set_attr("cookies_browser", b_keys[r.get_selected()]))
+        net.add(browser_row)
 
         self._cookies_row = Adw.ActionRow(title="Cookies File (cookies.txt)")
         self._cookies_row.set_subtitle(self.settings.cookies_file or "Not set")

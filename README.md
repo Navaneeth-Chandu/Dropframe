@@ -77,15 +77,29 @@ Signing keys and `allowed_signers` are stored **outside** case folders at `~/.co
   - Marks failed or cancelled captures `incomplete` and refuses to seal them.
   - Produces a static, CSP-locked `report.html` before hashing, seals files read-only (`0444`), and signs `manifest.json` with `ssh-keygen -Y sign`.
   - Exports **redacted copies** for sharing (scrubbing HTTP headers, cookies, signed URL query params, and IPv4 addresses) clearly labeled as *not the signed original*.
-- **Format & Metadata Analysis:**
+- **Format, Playlist & Metadata Analysis:**
   - Instant oEmbed / OpenGraph previews while `yt-dlp` probes resolutions (`2160p` down to `360p`), FPS, codecs, and sizes.
-  - Audio extraction (`MP3`, `M4A`, `OPUS`, `FLAC`, `WAV`), thumbnail capture (`JPG`), clip trimming (`start → end`), and playlists up to 200 items.
+  - Audio extraction (`MP3`, `M4A`, `OPUS`, `FLAC`, `WAV`), thumbnail capture (`JPG`), and clip trimming (`start → end`).
+  - Smart playlist downloader (up to **500 items**, YouTube/Music, SoundCloud sets, Vimeo showcases, Bandcamp albums): auto-loads pasted playlist links (normalizing bare URLs), shows a loading spinner card, offers `Best (Auto)` / `1440p`–`360p MP4` / `MP3` / `M4A` / `FLAC` presets, folder picker, optional `01 - Title` file numbering, exact `"Saved"` duplicate detection, skipped unavailable counts, and ordered `1 → 2 → 3` queue downloads.
 - **Built-in LibVLC Player:**
   - Plays any downloaded or local video, audio file, or stream right inside Dropframe using LibVLC `RV32` callbacks rendered straight to native GTK 4 `Gdk.MemoryTexture` (works on Wayland & X11).
-  - Automatically crops decoder padding and locks true Display Aspect Ratio (`16:9`, `9:16`, `4:3`, `21:9`, anamorphic, rotated video), with manual Fit/Fill/Ratio overrides, speed (`0.5×–2.0×`), audio/subtitle track switching, external `.srt`/`.ass`/`.vtt` loading, drag-and-drop, and fullscreen (`F`).
-- **Library & Queue Management:**
-  - 1–5 parallel transfers with live progress, speed, ETA, cancel, retry, and persistent history.
+  - Automatically crops decoder padding, locks true Display Aspect Ratio (`16:9`, `9:16`, `4:3`, `21:9`, anamorphic, rotated video), and syncs desired volume/mute over **PipeWire / PulseAudio** (prevents silent `0%` playback from stale WirePlumber stream volume), with manual Fit/Fill/Ratio overrides, speed (`0.5×–2.0×`), audio/subtitle track switching, external `.srt`/`.ass`/`.vtt` loading, drag-and-drop, and fullscreen (`F`).
+- **Library, Queue & Authentication:**
+  - 1–5 parallel transfers with live progress, speed, ETA, cancel, persistent history, and **immediate auto-restart for failed downloads** (configurable `1–10` retries in *Preferences → General*, skipping non-retryable folder and sign-in errors).
+  - Optional **Use Browser Cookies** (`Brave`, including `Brave-Browser-Nightly`, `Chrome`, `Chromium`, `Firefox`, `Edge`, `Vivaldi`) or **`cookies.txt`** in *Preferences → Engine* for signing in with your own browser session when YouTube asks to verify sign-in, paired with gentler `--concurrent-fragments 4` burst limits.
   - Searchable/filterable local library with async `ffmpeg` thumbnails and `ffprobe` metadata — **Evidence case files are protected from Library deletion**.
+
+---
+
+## Troubleshooting YouTube Sign-In Prompts
+
+If a download shows **`YouTube asked for sign-in to verify your session`**, YouTube is asking for an authenticated browser session (or throttling burst traffic):
+
+1. Open **Dropframe → Preferences (gear icon) → Engine → Network & Authentication**.
+2. Set **Use Browser Cookies** to your signed-in browser (e.g., **Brave** / **Chrome** / **Firefox**) — or select an exported **`cookies.txt`**.
+3. Under **General**, lower **Parallel Downloads** to **`1`** for large playlists, then click **Retry** on the failed items.
+
+*(Sign-in/verification errors are intentionally not auto-retried so Dropframe won't hammer YouTube in a loop.)*
 
 ---
 
