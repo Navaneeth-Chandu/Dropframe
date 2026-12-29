@@ -1101,16 +1101,11 @@ class DropframeEngine:
             self._cancel_retry_timer_locked(job.id)
             if status == "failed" and not non_retryable and job.retry_count < max_retries:
                 job.retry_count += 1
-                delay = min(30, 3 * (2 ** (job.retry_count - 1)))
                 job.status = "queued"
                 job.error = error
                 job.speed_bps = None
                 job.eta_sec = None
-                job.next_retry_at = time.time() + delay
-                timer = threading.Timer(delay, self._trigger_auto_retry, args=(job.id,))
-                timer.daemon = True
-                self._retry_timers[job.id] = timer
-                timer.start()
+                job.next_retry_at = None
                 scheduled_retry = True
             else:
                 job.status = status

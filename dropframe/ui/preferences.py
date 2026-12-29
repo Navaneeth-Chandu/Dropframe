@@ -77,7 +77,7 @@ class DropframePreferences(Adw.PreferencesDialog):
 
         retry_row = Adw.SwitchRow(
             title="Auto-restart failed downloads",
-            subtitle="Automatically retry transient failures with backoff",
+            subtitle="Automatically retry failed downloads immediately",
         )
         retry_row.set_active(self.settings.auto_retry_failed)
         max_retry_row = Adw.SpinRow.new_with_range(1, 10, 1)

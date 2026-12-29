@@ -61,6 +61,9 @@ class VlcBackend:
         self._buf_addr: int = 0
         self._has_video_track = False
         self._current_target: str = ""
+        self._desired_volume: int = 85
+        self._desired_mute: bool = False
+        self._vol_sync_pending: bool = False
 
         # Initialize LibVLC with no X11 windowing, clean quiet output
         self._instance = vlc.Instance(
@@ -109,6 +112,7 @@ class VlcBackend:
         self._player.video_set_callbacks(self._cb_lock, self._cb_unlock, self._cb_display, None)
 
         ev = self._player.event_manager()
+        ev.event_attach(vlc.EventType.MediaPlayerPlaying, self._ev_playing)
         ev.event_attach(vlc.EventType.MediaPlayerEndReached, self._ev_end)
         ev.event_attach(vlc.EventType.MediaPlayerEncounteredError, self._ev_error)
 
@@ -233,6 +237,29 @@ class VlcBackend:
 
     # ── VLC Events ─────────────────────────────────────────────────────────
 
+    def sync_audio_prefs(self) -> None:
+        """Re-apply desired volume/mute once PulseAudio/PipeWire attaches the stream."""
+        if not self._vol_sync_pending:
+            return
+        if not self.is_playing():
+            return
+        try:
+            self._player.audio_set_mute(1 if self._desired_mute else 0)
+            if not self._desired_mute:
+                self._player.audio_set_volume(self._desired_volume)
+                actual = int(self._player.audio_get_volume())
+                if actual == self._desired_volume:
+                    self._vol_sync_pending = False
+            else:
+                self._vol_sync_pending = False
+        except Exception:
+            pass
+
+    def _ev_playing(self, _event) -> None:
+        # Only set flag inside LibVLC's event callback thread (calling libvlc_audio_set_volume
+        # directly here can deadlock or race PipeWire's stream restore).
+        self._vol_sync_pending = True
+
     def _ev_end(self, _event) -> None:
         if self._on_end:
             self._on_end()
@@ -251,6 +278,7 @@ class VlcBackend:
             self._width = 0
             self._height = 0
             self._current_target = target
+        self._vol_sync_pending = True
 
         if target.startswith(("http://", "https://", "rtsp://", "rtmp://", "file://")):
             media = self._instance.media_new(target)
@@ -357,8 +385,9 @@ class VlcBackend:
             return 100
 
     def set_volume(self, vol: int) -> None:
+        self._desired_volume = max(0, min(100, int(vol)))
         try:
-            self._player.audio_set_volume(max(0, min(100, int(vol))))
+            self._player.audio_set_volume(self._desired_volume)
         except Exception:
             pass
 
@@ -366,11 +395,12 @@ class VlcBackend:
         try:
             return bool(self._player.audio_get_mute())
         except Exception:
-            return False
+            return self._desired_mute
 
     def set_mute(self, muted: bool) -> None:
+        self._desired_mute = bool(muted)
         try:
-            self._player.audio_set_mute(1 if muted else 0)
+            self._player.audio_set_mute(1 if self._desired_mute else 0)
         except Exception:
             pass
 

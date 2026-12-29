@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-import time
 from pathlib import Path
 from typing import Callable
 
@@ -200,7 +199,7 @@ class JobRowWidget(Gtk.Box):
         self._progress.remove_css_class("df-progress-err")
 
         st = job.status
-        is_retrying = st == "queued" and job.retry_count > 0 and job.next_retry_at is not None
+        is_retrying = st == "queued" and job.retry_count > 0
         if is_retrying:
             max_r = max(job.retry_count, int(self.engine.settings.max_auto_retries))
             self._status_pill.set_label(f"Retry {job.retry_count}/{max_r}")
@@ -253,9 +252,8 @@ class JobRowWidget(Gtk.Box):
         elif st == "done":
             if job.total_bytes:
                 parts.append(format_size(job.total_bytes))
-        elif is_retrying and job.next_retry_at is not None:
-            wait_s = max(1, int(round(job.next_retry_at - time.time())))
-            parts.append(f"Retrying in {wait_s}s…")
+        elif is_retrying:
+            parts.append("Retrying now…")
         elif st == "queued" and job.size_hint:
             parts.append(job.size_hint)
         elif st == "merging":

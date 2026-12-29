@@ -401,6 +401,8 @@ class PlayerPage(Gtk.Box):
 
         try:
             backend.open_and_play(target)
+            backend.set_volume(int(self._vol_scale.get_value()))
+            backend.set_mute(self._vol_scale.get_value() == 0)
             backend.set_rate(_SPEEDS[self._speed_dd.get_selected()])
             self._play_btn.set_icon_name("media-playback-pause-symbolic")
             self._start_polling()
@@ -498,6 +500,7 @@ class PlayerPage(Gtk.Box):
         st = self._backend.get_state_name()
         if st == "playing":
             self._play_btn.set_icon_name("media-playback-pause-symbolic")
+            self._backend.sync_audio_prefs()
         elif st in ("paused", "ended", "stopped"):
             self._play_btn.set_icon_name("media-playback-start-symbolic")
 
