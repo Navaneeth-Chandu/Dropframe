@@ -59,6 +59,35 @@ _POSTPROC_RE = re.compile(
 _FALLBACK_PCT_RE = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
 _DEST_RE = re.compile(r"^\[(?:download|Merger|ExtractAudio|VideoRemuxer|VideoConvertor)\]\s+(?:Destination:\s*|Merging formats into\s+\"?)(.+?)(?:\"$|$)")
 _ALREADY_RE = re.compile(r"^\[download\]\s+(.+?)\s+has already been downloaded")
+
+
+def resolve_cookies_browser(name: str) -> str:
+    """Resolve browser cookie specifier, detecting Brave Nightly when standard Brave isn't installed."""
+    browser = (name or "").strip().lower()
+    if browser == "brave":
+        std_brave = Path.home() / ".config/BraveSoftware/Brave-Browser"
+        nightly_brave = Path.home() / ".config/BraveSoftware/Brave-Browser-Nightly"
+        if not std_brave.is_dir() and nightly_brave.is_dir():
+            return f"brave:{nightly_brave}"
+    return browser
+
+
+def detect_installed_browser() -> str:
+    """Best-effort detection of an installed browser profile directory for YouTube sign-in."""
+    home = Path.home()
+    checks = [
+        ("brave", home / ".config/BraveSoftware/Brave-Browser"),
+        ("brave", home / ".config/BraveSoftware/Brave-Browser-Nightly"),
+        ("chrome", home / ".config/google-chrome"),
+        ("chromium", home / ".config/chromium"),
+        ("firefox", home / ".mozilla/firefox"),
+        ("edge", home / ".config/microsoft-edge"),
+        ("vivaldi", home / ".config/vivaldi"),
+    ]
+    for key, path in checks:
+        if path.is_dir():
+            return key
+    return ""
 _ARCHIVE_LOCK = threading.Lock()
 _ARCHIVE_FILENAME = ".dropframe-archive.json"
 _SKIP_SCAN_EXTS = {".part", ".ytdl", ".temp", ".json", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".srt", ".vtt"}
@@ -659,13 +688,7 @@ class DropframeEngine:
             if cookies and Path(cookies).expanduser().is_file():
                 args.extend(["--cookies", str(Path(cookies).expanduser())])
             elif s.cookies_browser and cookies_override is None:
-                browser = s.cookies_browser.strip().lower()
-                if browser == "brave":
-                    std_brave = Path.home() / ".config/BraveSoftware/Brave-Browser"
-                    nightly_brave = Path.home() / ".config/BraveSoftware/Brave-Browser-Nightly"
-                    if not std_brave.is_dir() and nightly_brave.is_dir():
-                        browser = f"brave:{nightly_brave}"
-                args.extend(["--cookies-from-browser", browser])
+                args.extend(["--cookies-from-browser", resolve_cookies_browser(s.cookies_browser)])
         if s.proxy_url.strip():
             args.extend(["--proxy", s.proxy_url.strip()])
         if s.extra_ytdlp_args.strip():

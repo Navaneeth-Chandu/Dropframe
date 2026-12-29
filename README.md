@@ -93,11 +93,12 @@ Signing keys and `allowed_signers` are stored **outside** case folders at `~/.co
 
 ## Troubleshooting YouTube Sign-In Prompts
 
-If a download shows **`YouTube asked for sign-in to verify your session`**, YouTube is asking for an authenticated browser session (or throttling burst traffic):
+If a download shows **`YouTube asked for sign-in to verify your session`**, click **`Sign In…`** directly on the failed row in **Queue** (or open **Preferences → Engine → YouTube Account Session → Sign in to YouTube…**):
 
-1. Open **Dropframe → Preferences (gear icon) → Engine → Network & Authentication**.
-2. Set **Use Browser Cookies** to your signed-in browser (e.g., **Brave** / **Chrome** / **Firefox**) — or select an exported **`cookies.txt`**.
-3. Under **General**, lower **Parallel Downloads** to **`1`** for large playlists, then click **Retry** on the failed items.
+1. Click **Open YouTube** to sign in inside your regular browser *(Google blocks embedded login windows, and Dropframe never sees or stores your password)*.
+2. Select your signed-in browser (e.g., **Brave** / **Chrome** / **Firefox** — auto-detects `Brave-Browser-Nightly`) or import an exported **`cookies.txt`**.
+3. Click **Test Sign-In** (optional) and **Save & Use**.
+4. Under **General**, lower **Parallel Downloads** to **`1`** for large playlists — signing in clears signed-out prompts, but YouTube still rate-limits heavy bursts.
 
 *(Sign-in/verification errors are intentionally not auto-retried so Dropframe won't hammer YouTube in a loop.)*
 

@@ -23,6 +23,7 @@ from ..config import (
     VIDEO_CONTAINERS,
     save_settings,
 )
+from .youtube_login import YouTubeLoginDialog
 
 
 class DropframePreferences(Adw.PreferencesDialog):
@@ -184,6 +185,16 @@ class DropframePreferences(Adw.PreferencesDialog):
         page = Adw.PreferencesPage(title="Engine", icon_name="system-run-symbolic")
 
         net = Adw.PreferencesGroup(title="Network &amp; Authentication")
+        yt_login_row = Adw.ActionRow(
+            title="YouTube Account Session",
+            subtitle="Open YouTube in your browser and connect your signed-in session (no password stored)",
+        )
+        yt_login_btn = Gtk.Button(label="Sign in to YouTube…", valign=Gtk.Align.CENTER)
+        yt_login_btn.add_css_class("suggested-action")
+        yt_login_btn.connect("clicked", self._on_open_youtube_login)
+        yt_login_row.add_suffix(yt_login_btn)
+        net.add(yt_login_row)
+
         proxy_row = Adw.EntryRow(title="HTTP / SOCKS Proxy URL")
         proxy_row.set_text(self.settings.proxy_url)
         proxy_row.connect("changed", lambda r: self._set_attr("proxy_url", r.get_text().strip()))
@@ -194,6 +205,8 @@ class DropframePreferences(Adw.PreferencesDialog):
             subtitle="Sign in using your own browser session (needed when YouTube asks to verify sign-in)",
         )
         b_keys = [k for k, _ in BROWSER_COOKIE_CHOICES]
+        self._browser_row = browser_row
+        self._browser_keys = b_keys
         browser_row.set_model(Gtk.StringList.new([lbl for _, lbl in BROWSER_COOKIE_CHOICES]))
         browser_row.set_selected(b_keys.index(self.settings.cookies_browser) if self.settings.cookies_browser in b_keys else 0)
         browser_row.connect("notify::selected", lambda r, _: self._set_attr("cookies_browser", b_keys[r.get_selected()]))
@@ -328,6 +341,16 @@ class DropframePreferences(Adw.PreferencesDialog):
                 pass
 
         dialog.select_folder(self.get_root(), None, on_done)
+
+    def _on_open_youtube_login(self, _btn: Gtk.Button) -> None:
+        def sync_rows():
+            b = self.settings.cookies_browser
+            self._browser_row.set_selected(self._browser_keys.index(b) if b in self._browser_keys else 0)
+            self._cookies_row.set_subtitle(self.settings.cookies_file or "Not set")
+            self.on_changed()
+
+        dlg = YouTubeLoginDialog(self.settings, on_saved=sync_rows, on_toast=self.on_toast)
+        dlg.present(self)
 
     def _on_pick_cookies(self, _btn: Gtk.Button) -> None:
         dialog = Gtk.FileDialog(title="Select cookies.txt")

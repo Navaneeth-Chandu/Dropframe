@@ -16,6 +16,7 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango
 from ..config import format_eta, format_size, format_speed
 from ..engine import DownloadJob, DropframeEngine
 from .styles import load_picture_from_file, make_thumbnail_widget
+from .youtube_login import YouTubeLoginDialog
 
 
 def open_path_default(path_str: str) -> None:
@@ -146,12 +147,18 @@ class JobRowWidget(Gtk.Box):
         self._retry_btn.add_css_class("circular")
         self._retry_btn.connect("clicked", lambda _: self.engine.retry_job(self.job_id))
 
+        self._signin_btn = Gtk.Button(label="Sign In…", tooltip_text="Connect your YouTube browser session")
+        self._signin_btn.add_css_class("suggested-action")
+        self._signin_btn.add_css_class("pill")
+        self._signin_btn.set_visible(False)
+        self._signin_btn.connect("clicked", self._on_signin_clicked)
+
         self._remove_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Remove from queue")
         self._remove_btn.add_css_class("flat")
         self._remove_btn.add_css_class("circular")
         self._remove_btn.connect("clicked", lambda _: self.engine.remove_job(self.job_id))
 
-        for b in (self._open_btn, self._folder_btn, self._cancel_btn, self._retry_btn, self._remove_btn):
+        for b in (self._open_btn, self._folder_btn, self._signin_btn, self._cancel_btn, self._retry_btn, self._remove_btn):
             self._actions.append(b)
         self.append(self._actions)
 
@@ -169,6 +176,10 @@ class JobRowWidget(Gtk.Box):
                 open_path_default(j.output_path)
         else:
             self.on_toast("File was moved or deleted.")
+
+    def _on_signin_clicked(self, _btn: Gtk.Button) -> None:
+        dlg = YouTubeLoginDialog(self.engine.settings, on_toast=self.on_toast)
+        dlg.present(self.get_root())
 
     def _show_folder(self) -> None:
         j = self._get_job()
@@ -271,6 +282,10 @@ class JobRowWidget(Gtk.Box):
         is_active = st in ("queued", "downloading", "merging", "converting")
         self._open_btn.set_visible(st == "done")
         self._folder_btn.set_visible(st == "done")
+        is_signin_err = st == "failed" and bool(job.error) and (
+            "YouTube asked for sign-in" in job.error or "not a bot" in job.error.lower()
+        )
+        self._signin_btn.set_visible(is_signin_err)
         self._cancel_btn.set_visible(is_active)
         self._retry_btn.set_visible(st in ("failed", "cancelled") or is_retrying)
         self._remove_btn.set_visible(not is_active)
