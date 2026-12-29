@@ -655,6 +655,7 @@ class FetchPage(Gtk.ScrolledWindow):
         try:
             data = self.engine.probe_url(url)
         except Exception as exc:
+            err_msg = str(exc)[:280]
             def on_err():
                 if seq != self._probe_seq:
                     return False
@@ -663,7 +664,7 @@ class FetchPage(Gtk.ScrolledWindow):
                 self._probe_spinner.stop()
                 self._probe_spinner.set_visible(False)
                 self._result_card.set_visible(False)
-                self._show_error(str(exc)[:280])
+                self._show_error(err_msg)
                 return False
             GLib.idle_add(on_err)
             return
@@ -712,12 +713,13 @@ class FetchPage(Gtk.ScrolledWindow):
         try:
             data = self.engine.probe_playlist(url)
         except Exception as exc:
+            err_msg = str(exc)[:280]
             def on_err():
                 if seq != self._probe_seq:
                     return False
                 self._analyze_btn.set_sensitive(True)
                 self._analyze_btn.set_label("Analyze")
-                self._show_error(str(exc)[:280])
+                self._show_error(err_msg)
                 return False
             GLib.idle_add(on_err)
             return

@@ -287,7 +287,8 @@ class EvidencePage(Gtk.Box):
                     out = export_case_copy(cdir, dest_parent, redact=redact)
                     GLib.idle_add(lambda: (self.on_toast(f"Exported to {out.name}"), reveal_in_folder(str(out)), False)[2])
                 except Exception as exc:
-                    GLib.idle_add(lambda: (self.on_toast(f"Export failed: {exc}"), False)[1])
+                    err_msg = str(exc)
+                    GLib.idle_add(lambda msg=err_msg: (self.on_toast(f"Export failed: {msg}"), False)[1])
 
             threading.Thread(target=worker, daemon=True).start()
 
