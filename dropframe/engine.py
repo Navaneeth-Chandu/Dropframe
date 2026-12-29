@@ -9,10 +9,12 @@ import signal
 import subprocess
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
 
 from .config import (
     Settings,
@@ -57,6 +59,141 @@ _POSTPROC_RE = re.compile(
 _FALLBACK_PCT_RE = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
 _DEST_RE = re.compile(r"^\[(?:download|Merger|ExtractAudio|VideoRemuxer|VideoConvertor)\]\s+(?:Destination:\s*|Merging formats into\s+\"?)(.+?)(?:\"$|$)")
 _ALREADY_RE = re.compile(r"^\[download\]\s+(.+?)\s+has already been downloaded")
+_ARCHIVE_LOCK = threading.Lock()
+_ARCHIVE_FILENAME = ".dropframe-archive.json"
+_SKIP_SCAN_EXTS = {".part", ".ytdl", ".temp", ".json", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".srt", ".vtt"}
+
+
+def extract_video_id(url: str) -> str:
+    """Extract a stable platform video ID when available (YouTube v=, youtu.be, shorts, live)."""
+    text = (url or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urlparse(text)
+        host = parsed.netloc.lower().split(":", 1)[0]
+        if host in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"):
+            qs = parse_qs(parsed.query)
+            if qs.get("v"):
+                return f"yt:{qs['v'][0]}"
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 2 and parts[0] in ("shorts", "live", "embed"):
+                return f"yt:{parts[1]}"
+        elif host in ("youtu.be", "www.youtu.be"):
+            vid = parsed.path.strip("/").split("/", 1)[0]
+            if vid:
+                return f"yt:{vid}"
+    except Exception:
+        pass
+    return f"url:{text}"
+
+
+def normalize_media_stem(text: str) -> str:
+    """Normalize a filename stem or video title across yt-dlp & Dropframe sanitization."""
+    s = unicodedata.normalize("NFKC", str(text or ""))
+    s = re.sub(r"^\d{2,4}\s*-\s*", "", s).strip().lower()
+    # Keep Unicode letters, combining marks (e.g. Malayalam), and digits; collapse punctuation to spaces
+    kept: list[str] = []
+    for ch in s:
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "M", "N"):
+            kept.append(ch)
+        else:
+            kept.append(" ")
+    return re.sub(r"\s+", " ", "".join(kept)).strip()
+
+
+def _load_playlist_archive(out_dir: Path) -> dict[str, str]:
+    arch = out_dir / _ARCHIVE_FILENAME
+    if not arch.is_file():
+        return {}
+    try:
+        data = json.loads(arch.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def record_playlist_archive(out_dir: Path, video_id: str, file_path: Path) -> None:
+    if not video_id or not file_path.is_file():
+        return
+    with _ARCHIVE_LOCK:
+        data = _load_playlist_archive(out_dir)
+        data[video_id] = file_path.name
+        arch = out_dir / _ARCHIVE_FILENAME
+        tmp = arch.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(arch)
+        except OSError:
+            pass
+
+
+def index_existing_playlist_files(out_dir: Path, download_type: str = "") -> tuple[dict[str, Path], dict[str, Path]]:
+    """Return ({video_id: path}, {normalized_stem: path}) for non-empty files in a playlist folder."""
+    by_id: dict[str, Path] = {}
+    by_stem: dict[str, Path] = {}
+    if not out_dir.is_dir():
+        return by_id, by_stem
+
+    ignore_exts = _SKIP_SCAN_EXTS - {".jpg", ".jpeg", ".png", ".webp"} if download_type == "thumbnail" else _SKIP_SCAN_EXTS
+
+    for vid, fname in _load_playlist_archive(out_dir).items():
+        cand = out_dir / fname
+        try:
+            if cand.is_file() and cand.stat().st_size > 0:
+                by_id[vid] = cand
+        except OSError:
+            continue
+
+    try:
+        for p in out_dir.iterdir():
+            if not p.is_file():
+                continue
+            if p.name == _ARCHIVE_FILENAME or p.suffix.lower() in ignore_exts:
+                continue
+            try:
+                if p.stat().st_size <= 0:
+                    continue
+            except OSError:
+                continue
+            norm = normalize_media_stem(p.stem)
+            if norm and norm not in by_stem:
+                by_stem[norm] = p
+    except OSError:
+        pass
+    return by_id, by_stem
+
+
+def match_existing_playlist_file(
+    title: str,
+    video_id: str,
+    by_id: dict[str, Path],
+    by_stem: dict[str, Path],
+) -> Path | None:
+    if video_id:
+        key = video_id if ":" in video_id else f"yt:{video_id}"
+        if key in by_id:
+            return by_id[key]
+        if video_id in by_id:
+            return by_id[video_id]
+    norm = normalize_media_stem(title)
+    if not norm:
+        return None
+    if norm in by_stem:
+        return by_stem[norm]
+    # Handle yt-dlp's %(title).90s truncation cleanly (only when prefix is long enough to avoid false positives)
+    if len(norm) >= 40:
+        for stem, path in by_stem.items():
+            if len(stem) >= 40 and (stem.startswith(norm[:40]) or norm.startswith(stem[:40])):
+                return path
+    return None
+
+
+def find_existing_playlist_file(out_dir: Path, title: str, video_id: str = "", url: str = "") -> Path | None:
+    by_id, by_stem = index_existing_playlist_files(out_dir)
+    key = video_id or (extract_video_id(url) if url else "")
+    return match_existing_playlist_file(title, key, by_id, by_stem)
 
 
 def _kill_proc_group(proc: subprocess.Popen | None) -> None:
@@ -910,6 +1047,22 @@ class DropframeEngine:
             self._finish_job(job, "failed", error=f"Cannot create folder: {exc}")
             return
 
+        # Skip immediately if this playlist video is already saved on disk (saves bandwidth & avoids rate limits)
+        vid_key = extract_video_id(job.url)
+        if job.playlist_name and self.settings.skip_existing_playlist and job.clip_start is None and job.clip_end is None:
+            existing = find_existing_playlist_file(out_dir, job.title, video_id=vid_key, url=job.url)
+            if existing is not None:
+                job.output_path = str(existing)
+                job.percent = 100.0
+                try:
+                    job.total_bytes = existing.stat().st_size
+                    job.downloaded_bytes = job.total_bytes
+                except OSError:
+                    pass
+                record_playlist_archive(out_dir, vid_key, existing)
+                self._finish_job(job, "done")
+                return
+
         clip_suffix = ""
         if job.clip_start is not None or job.clip_end is not None:
             cs = job.clip_start or 0
@@ -1092,6 +1245,8 @@ class DropframeEngine:
             if final_file and final_file.is_file():
                 job.total_bytes = final_file.stat().st_size
                 job.downloaded_bytes = job.total_bytes
+                if job.playlist_name and job.clip_start is None and job.clip_end is None:
+                    record_playlist_archive(out_dir, vid_key, final_file)
             self._finish_job(job, "done")
         except RuntimeError as err:
             if cancel_ev.is_set() or "Cancelled." in str(err):

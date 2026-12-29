@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import uuid
 from pathlib import Path
@@ -31,7 +30,13 @@ from ..config import (
     sanitize_filename,
     save_settings,
 )
-from ..engine import DownloadJob, DropframeEngine
+from ..engine import (
+    DownloadJob,
+    DropframeEngine,
+    extract_video_id,
+    index_existing_playlist_files,
+    match_existing_playlist_file,
+)
 from ..evidence import (
     DEFAULT_CASES_ROOT,
     DEFAULT_KEY_DIR,
@@ -69,6 +74,7 @@ class FetchPage(Gtk.ScrolledWindow):
         self._quality_buttons: list[tuple[Gtk.ToggleButton, dict[str, Any]]] = []
         self._custom_out_dir: str = ""
         self._playlist_checks: list[tuple[Gtk.CheckButton, dict[str, Any]]] = []
+        self._playlist_saved_count = 0
         self._last_clip_url = ""
         self._mode = "video"  # video | audio | thumbnail
         self._ev_cancel: threading.Event | None = None
@@ -831,14 +837,18 @@ class FetchPage(Gtk.ScrolledWindow):
             self._pl_items_box.remove(child)
         self._playlist_checks.clear()
 
-        existing_norm: set[str] = set()
-        if self.settings.skip_existing_playlist and pl_folder.is_dir():
-            for p in pl_folder.iterdir():
-                if p.is_file() and not p.name.endswith((".part", ".ytdl", ".temp")):
-                    stem = re.sub(r"^\d{2,4}\s*-\s*", "", p.stem).strip().lower()
-                    existing_norm.add(stem)
-                    existing_norm.add(p.stem.strip().lower())
+        by_id, by_stem = ({}, {})
+        active_vids: set[str] = set()
+        if self.settings.skip_existing_playlist:
+            by_id, by_stem = index_existing_playlist_files(pl_folder)
+            active_vids = {
+                extract_video_id(j.url)
+                for j in self.engine.jobs
+                if j.status in ("queued", "downloading", "merging", "converting")
+            }
 
+        saved_count = 0
+        queued_count = 0
         pad = max(2, len(str(max(item["index"] for item in entries))))
         for item in entries:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -847,10 +857,18 @@ class FetchPage(Gtk.ScrolledWindow):
             row.set_margin_top(2)
             row.set_margin_bottom(2)
             chk = Gtk.CheckButton()
-            norm_title = sanitize_filename(item["title"], max_len=90).strip().lower()
-            raw_title = item["title"].strip().lower()
-            already = bool(existing_norm) and (norm_title in existing_norm or raw_title in existing_norm)
-            chk.set_active(not already)
+            vid_key = extract_video_id(item["url"])
+            existing_file = (
+                match_existing_playlist_file(item["title"], vid_key, by_id, by_stem)
+                if self.settings.skip_existing_playlist else None
+            )
+            already = existing_file is not None
+            in_queue = (not already) and (vid_key in active_vids)
+            if already:
+                saved_count += 1
+            elif in_queue:
+                queued_count += 1
+            chk.set_active(not already and not in_queue)
             chk.connect("toggled", lambda _: self._update_playlist_count())
             idx_lbl = Gtk.Label(label=f"{item['index']:0{pad}d}")
             idx_lbl.add_css_class("df-mono")
@@ -868,9 +886,23 @@ class FetchPage(Gtk.ScrolledWindow):
                 saved_pill = Gtk.Label(label="Saved")
                 saved_pill.add_css_class("df-pill-ok")
                 row.append(saved_pill)
+            elif in_queue:
+                q_pill = Gtk.Label(label="Queued")
+                q_pill.add_css_class("df-pill-accent")
+                row.append(q_pill)
             row.append(dur_lbl)
             self._pl_items_box.append(row)
             self._playlist_checks.append((chk, item))
+
+        self._playlist_saved_count = saved_count + queued_count
+        if saved_count or queued_count:
+            extra_parts = []
+            if saved_count:
+                extra_parts.append(f"{saved_count} saved")
+            if queued_count:
+                extra_parts.append(f"{queued_count} queued")
+            sub_parts.append(", ".join(extra_parts))
+            self._pl_sub_lbl.set_label(" · ".join(sub_parts))
 
         self._update_playlist_count()
         self._playlist_card.set_visible(True)
@@ -888,10 +920,13 @@ class FetchPage(Gtk.ScrolledWindow):
     def _update_playlist_count(self) -> None:
         selected = sum(1 for chk, _ in self._playlist_checks if chk.get_active())
         total = len(self._playlist_checks)
+        missing = max(0, total - self._playlist_saved_count)
         self._pl_count_lbl.set_label(f"{selected} / {total} selected")
         self._pl_download_btn.set_sensitive(selected > 0)
         if selected == total and total > 0:
             self._pl_download_btn.set_label(f"Download All ({total})")
+        elif self._playlist_saved_count > 0 and selected == missing and selected > 0:
+            self._pl_download_btn.set_label(f"Download Missing ({selected})")
         else:
             self._pl_download_btn.set_label(f"Download {selected} Selected")
 
@@ -1133,10 +1168,28 @@ class FetchPage(Gtk.ScrolledWindow):
 
         entries = self._current_probe.get("entries") or []
         pad = max(2, len(str(max((int(it.get("index") or 1) for it in entries), default=1))))
+        pl_folder = self._playlist_folder_for(pl_title)
+        by_id, by_stem = ({}, {})
+        active_vids: set[str] = set()
+        if self.settings.skip_existing_playlist:
+            by_id, by_stem = index_existing_playlist_files(pl_folder)
+            active_vids = {
+                extract_video_id(j.url)
+                for j in self.engine.jobs
+                if j.status in ("queued", "downloading", "merging", "converting")
+            }
+
         jobs: list[DownloadJob] = []
+        skipped_existing = 0
         for chk, item in self._playlist_checks:
             if not chk.get_active():
                 continue
+            vid_key = extract_video_id(item["url"])
+            if self.settings.skip_existing_playlist:
+                if match_existing_playlist_file(item["title"], vid_key, by_id, by_stem) is not None or vid_key in active_vids:
+                    skipped_existing += 1
+                    continue
+                active_vids.add(vid_key)
             jobs.append(DownloadJob(
                 id=uuid.uuid4().hex[:12],
                 url=item["url"],
@@ -1153,9 +1206,14 @@ class FetchPage(Gtk.ScrolledWindow):
             ))
 
         if not jobs:
+            if skipped_existing:
+                self.on_toast(f"All {skipped_existing} selected items from “{pl_title[:32]}” are already saved or queued.")
             return
         self.engine.enqueue_many(jobs)
-        self.on_toast(f"Queued {len(jobs)} items from “{pl_title[:36]}”")
+        if skipped_existing:
+            self.on_toast(f"Skipped {skipped_existing} existing — queued {len(jobs)} remaining from “{pl_title[:28]}”")
+        else:
+            self.on_toast(f"Queued {len(jobs)} items from “{pl_title[:36]}”")
         self.on_goto_queue()
 
     def _show_error(self, message: str) -> None:
