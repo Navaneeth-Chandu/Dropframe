@@ -124,6 +124,7 @@ ssh-keygen -Y verify \
 - **`yt-dlp`**, **`ffmpeg` / `ffprobe`**, **`openssh` (`ssh-keygen`)**
 - **`vlc` / `libvlc`** and **`python3-vlc`** (for the built-in VLC player)
 - Python **`requests`**
+- *(Optional, for signed-in YouTube downloads)* Python **`secretstorage`** (GNOME Keyring Chromium/Brave cookie decryption), **`yt-dlp-ejs`** (matching your `yt-dlp` version), and **`deno`** or **`node`**
 
 ```bash
 git clone https://github.com/Navaneeth-Chandu/Dropframe.git

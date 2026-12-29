@@ -15,7 +15,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from ..config import BROWSER_COOKIE_CHOICES, Settings, save_settings
-from ..engine import detect_installed_browser, resolve_cookies_browser
+from ..engine import detect_installed_browser, resolve_cookies_browser, resolve_js_runtime
 
 YOUTUBE_LOGIN_URL = "https://www.youtube.com/"
 _TEST_VIDEO_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -198,6 +198,9 @@ class YouTubeLoginDialog(Adw.Dialog):
             "--skip-download",
             "--print", "id",
         ]
+        js_rt = resolve_js_runtime()
+        if js_rt:
+            cmd.extend(["--js-runtimes", js_rt])
         if self.settings.cookies_file and Path(self.settings.cookies_file).expanduser().is_file():
             cmd.extend(["--cookies", str(Path(self.settings.cookies_file).expanduser())])
         elif self.settings.cookies_browser:
@@ -210,8 +213,12 @@ class YouTubeLoginDialog(Adw.Dialog):
                 if proc.returncode == 0 and proc.stdout.strip():
                     GLib.idle_add(done, True, "Connected! Your YouTube session works with Dropframe.")
                 else:
-                    lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
-                    err = lines[-1][:180] if lines else f"yt-dlp exited with code {proc.returncode}"
+                    stderr = proc.stderr or ""
+                    if "secretstorage" in stderr.lower():
+                        err = "Missing Python module 'secretstorage' (needed to read GNOME Keyring cookies). Run: python3 -m pip install --user secretstorage — or use cookies.txt."
+                    else:
+                        lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+                        err = lines[-1][:180] if lines else f"yt-dlp exited with code {proc.returncode}"
                     GLib.idle_add(done, False, err)
             except Exception as exc:
                 msg = str(exc)[:180]

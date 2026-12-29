@@ -72,6 +72,25 @@ def resolve_cookies_browser(name: str) -> str:
     return browser
 
 
+def resolve_js_runtime() -> str | None:
+    """Locate a supported JS runtime for yt-dlp's YouTube format resolver (works even without ~/.local/bin in PATH)."""
+    candidates = [
+        ("deno", [shutil_which_or_none("deno"), str(Path.home() / ".local/bin/deno"), str(Path.home() / ".deno/bin/deno")]),
+        ("node", [shutil_which_or_none("node"), "/usr/local/bin/node", "/usr/bin/node"]),
+        ("bun", [shutil_which_or_none("bun"), str(Path.home() / ".bun/bin/bun")]),
+    ]
+    for name, paths in candidates:
+        for p in paths:
+            if p and Path(p).is_file() and os.access(p, os.X_OK):
+                return f"{name}:{p}"
+    return None
+
+
+def shutil_which_or_none(cmd: str) -> str | None:
+    import shutil
+    return shutil.which(cmd)
+
+
 def detect_installed_browser() -> str:
     """Best-effort detection of an installed browser profile directory for YouTube sign-in."""
     home = Path.home()
@@ -683,6 +702,9 @@ class DropframeEngine:
         ]
         if not allow_playlist:
             args.append("--no-playlist")
+        js_rt = resolve_js_runtime()
+        if js_rt:
+            args.extend(["--js-runtimes", js_rt])
         if cookies_override != "":
             cookies = s.cookies_file if cookies_override is None else cookies_override
             if cookies and Path(cookies).expanduser().is_file():
